@@ -75,7 +75,7 @@ function fetchPage(page = 1) {
       let content = [item.id, item.email, item.source, item.reason, item.created_at, item.valid_until];
       for (let i in content) {
         let th = document.createElement("th");
-        th.innerHTML = content[i];
+        th.textContent = content[i];
         tr.appendChild(th);
       }
       let th = document.createElement("th");

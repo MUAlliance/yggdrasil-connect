@@ -9,6 +9,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Promise;
 
 use LittleSkin\YggdrasilConnect\Models\Profile;
+use LittleSkin\YggdrasilConnect\Models\UUID;
 
 class UnionProfileController extends Controller
 {
@@ -46,8 +47,9 @@ class UnionProfileController extends Controller
 
     public function bind(Request $request)
     {
+        $uuid = $this->ownedUuid($request->input('uuid'));
         $response = Http::timeout(5.0)->withHeaders(['X-Union-Member-Key' => option('union_member_key')])
-            ->post(option('union_api_root') . '/profile/bind', ["uuid" => $request->input('uuid')]);
+            ->post(option('union_api_root') . '/profile/bind', ["uuid" => $uuid]);
         if ($response->ok()) {
             return ['token' => $response->json()['token']];
         }
@@ -56,8 +58,9 @@ class UnionProfileController extends Controller
 
     public function unbind(Request $request)
     {
+        $uuid = $this->ownedUuid($request->input('uuid'));
         $response = Http::timeout(5.0)->withHeaders(['X-Union-Member-Key' => option('union_member_key')])
-            ->post(option('union_api_root') . '/profile/unbind', ["uuid" => $request->input('uuid')]);
+            ->post(option('union_api_root') . '/profile/unbind', ["uuid" => $uuid]);
         if ($response->ok()) {
             return;
         }
@@ -66,8 +69,9 @@ class UnionProfileController extends Controller
 
     public function bindTo(Request $request)
     {
+        $uuid = $this->ownedUuid($request->input('uuid'));
         $response = Http::timeout(5.0)->withHeaders(['X-Union-Member-Key' => option('union_member_key')])
-            ->post(option('union_api_root') . '/profile/bindto', ["uuid" => $request->input('uuid'), "token" => $request->input('token')]);
+            ->post(option('union_api_root') . '/profile/bindto', ["uuid" => $uuid, "token" => $request->input('token')]);
         if ($response->ok()) {
             return;
         }
@@ -82,5 +86,25 @@ class UnionProfileController extends Controller
             return;
         }
         return response($response->body(), $response->status())->header('Content-Type', $response->header('Content-Type'));
+    }
+
+    private function ownedUuid($uuid)
+    {
+        if (!is_string($uuid)) {
+            abort(403);
+        }
+
+        $uuid = strtolower(str_replace('-', '', $uuid));
+        $owned = UUID::where('uuid', $uuid)
+            ->whereHas('player', function ($query) {
+                $query->where('uid', auth()->user()->uid);
+            })
+            ->exists();
+
+        if (!$owned) {
+            abort(403);
+        }
+
+        return $uuid;
     }
 }

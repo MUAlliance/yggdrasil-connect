@@ -48,16 +48,10 @@ class UnionHostVerify {
         */
 
         // Signature verification
-        $signature = $request->header('X-Message-Signature');
+        $signatureV2 = $request->header('X-Message-Signature-V2');
         $timestamp = $request->header('X-Message-Timestamp');
         $nonce = $request->header('X-Message-Nonce');
-        $body = $request->getContent();
 
-        // Prevent replay attack
-        if (Cache::has('union_host_signature_'.$nonce)) {
-            Log::channel('ygg')->info("Union host verification failure: Invalid nonce.");
-            throw new ForbiddenOperationException("Union host verification failure.");
-        }
         if ($timestamp < time() - 10 || $timestamp > time() + 30) {
             Log::channel('ygg')->info("Union host verification failure: Invalid timestamp.");
             throw new ForbiddenOperationException("Union host verification failure.");
@@ -66,14 +60,71 @@ class UnionHostVerify {
         // Verify signature
         $public_key = Http::get(option('union_api_root'))->json('union_host_signature_public_key');
 
-        if (openssl_verify($body.$timestamp.$nonce, base64_decode($signature), $public_key, OPENSSL_ALGO_SHA256) != 1) {
+        if ($signatureV2 === null || $signatureV2 === '' || !$this->verifyV2($request, $signatureV2, $public_key, $timestamp, $nonce)) {
             Log::channel('ygg')->info("Union host verification failure: Invalid signature.");
             throw new ForbiddenOperationException("Union host verification failure.");
         }
 
-        // Cache nonce for 60 seconds
-        Cache::put('union_host_signature_'.$nonce, $signature, 60);
+        // Cache nonce for 60 seconds, atomically to close concurrent replay requests.
+        if (!Cache::add('union_host_signature_'.$nonce, $signatureV2, 60)) {
+            Log::channel('ygg')->info("Union host verification failure: Invalid nonce.");
+            throw new ForbiddenOperationException("Union host verification failure.");
+        }
 
         return $next($request);
+    }
+
+    private function verifyV2($request, $signature, $public_key, $timestamp, $nonce) {
+        $audience = (string) $request->header('X-Union-Audience', '');
+        if ($audience === '') {
+            return false;
+        }
+
+        $backendCode = $this->getBackendCode();
+        if ($backendCode === null || !hash_equals($backendCode, $audience)) {
+            $backendCode = $this->getBackendCode(true);
+        }
+        if ($backendCode === null || !hash_equals($backendCode, $audience)) {
+            return false;
+        }
+
+        $data = json_encode([
+            'bs-union-host-request-v2',
+            strtoupper($request->getMethod()),
+            $request->getRequestUri(),
+            $audience,
+            (string) $request->header('Content-Type', ''),
+            (string) $timestamp,
+            $nonce,
+            hash('sha256', $request->getContent()),
+        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+        return openssl_verify($data, base64_decode($signature), $public_key, OPENSSL_ALGO_SHA256) === 1;
+    }
+
+    private function getBackendCode($refresh = false) {
+        $cachedCode = option('union_backend_code');
+        if (!$refresh && is_string($cachedCode) && $cachedCode !== '') {
+            return $cachedCode;
+        }
+
+        try {
+            $response = Http::timeout(5.0)->post(option('union_api_root').'/code', [
+                'token' => option('union_member_key'),
+            ]);
+            if (!$response->ok() || $response->json('success') !== true) {
+                return null;
+            }
+
+            $code = $response->json('code');
+            if (!is_string($code) || $code === '') {
+                return null;
+            }
+
+            option(['union_backend_code' => $code]);
+            return $code;
+        } catch (\Throwable $e) {
+            return null;
+        }
     }
 }
